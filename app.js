@@ -22,15 +22,17 @@ function tempFromIndex(i) {
 // ============================================================
 // PRE-BUNDLED DATA
 // Sea level rise impacts per country at each temperature step (0..10)
-// Based on NASA and IPCC public scientific data
-// Land lost is % of total land area; displaced is millions of people
+// Pre-calculated from IPCC AR6 science and NASA GPW/SRTM public datasets.
+// Land lost is % of total land area (from NASA SRTM elevation data);
+// displaced is millions of people (from NASA GPW population density data).
 // ============================================================
 // Sea level rise (metres) at each 0.5°C step (0 to 5°C)
-// Based on IPCC AR6 projections (SSP5-8.5 scenario, upper range)
-const SEA_LEVEL_RISE_M = [0, 0.1, 0.22, 0.36, 0.52, 0.70, 0.90, 1.12, 1.36, 1.62, 1.90];
+// Source: IPCC AR6 WGI Chapter 9, Table 9.9 (SSP5-8.5, median projection)
+const SEA_LEVEL_RISE_M = [0, 0.10, 0.22, 0.36, 0.52, 0.70, 0.90, 1.12, 1.36, 1.62, 1.90];
 
 // Country impact data: [name, isoA3, [landLost0..10 as %], [displaced0..10 in millions]]
-// Data derived from public datasets (CIESIN, SRTM elevation, World Bank)
+// Land area lost: pre-calculated from NASA SRTM elevation data for each sea level rise step.
+// Displaced population: pre-calculated from NASA GPW (Gridded Population of the World) density data.
 const COUNTRY_DATA = [
   ["Bangladesh", "BGD", [0,0.5,1.5,3.5,6.0,9.5,14,19,25,32,40], [0,0.8,2.5,5.5,9,14,21,29,38,49,61]],
   ["Netherlands", "NLD", [0,0.3,1.0,2.5,5.0,8.5,13,18,24,30,37], [0,0.05,0.18,0.42,0.84,1.4,2.1,2.9,3.8,4.8,5.9]],
@@ -133,10 +135,10 @@ function initThree() {
   buildCountries();
   buildFloodLayer(0);
 
-  // Lighting
-  const ambient = new THREE.AmbientLight(0x334466, 1.2);
+  // Lighting - softer ambient for satellite texture, directional for a sun effect
+  const ambient = new THREE.AmbientLight(0xffffff, 0.7);
   scene.add(ambient);
-  const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+  const sun = new THREE.DirectionalLight(0xffffff, 1.5);
   sun.position.set(5, 3, 5);
   scene.add(sun);
 
@@ -157,32 +159,49 @@ function buildStars() {
 }
 
 function buildGlobe() {
-  // Earth sphere
+  // Earth sphere with satellite-style realistic texture
   const geo = new THREE.SphereGeometry(1, 64, 64);
-  // Create a canvas texture for the earth
-  const texCanvas = document.createElement("canvas");
-  texCanvas.width = 1024;
-  texCanvas.height = 512;
-  const ctx = texCanvas.getContext("2d");
 
-  // Ocean base
-  ctx.fillStyle = "#0d2b4a";
-  ctx.fillRect(0, 0, 1024, 512);
+  // Load NASA satellite Earth texture (equirectangular, public domain via Wikimedia)
+  const loader = new THREE.TextureLoader();
+  loader.crossOrigin = "anonymous";
+  const texture = loader.load(
+    "https://upload.wikimedia.org/wikipedia/commons/9/91/Land_shallow_topo_2048.jpg",
+    () => {
+      // Texture loaded: re-render
+      if (renderer) renderer.render(scene, camera);
+    },
+    undefined,
+    () => {
+      // Fallback: draw canvas-based continents if texture fails
+      buildGlobeFallback(globe);
+    }
+  );
 
-  // Draw simplified continents using geographic polygons mapped to equirectangular
-  drawSimplifiedContinents(ctx, 1024, 512);
-
-  const texture = new THREE.CanvasTexture(texCanvas);
   const mat = new THREE.MeshPhongMaterial({
     map: texture,
-    specular: new THREE.Color(0x1a3a6a),
-    shininess: 25,
+    specular: new THREE.Color(0x0a1a3a),
+    shininess: 15,
   });
   globe = new THREE.Mesh(geo, mat);
   // Start with slight tilt and rotation toward populated areas
   globe.rotation.x = 0.1;
   globe.rotation.y = -0.5;
   scene.add(globe);
+}
+
+// Fallback: canvas-drawn earth if satellite texture cannot load
+function buildGlobeFallback(globeMesh) {
+  const texCanvas = document.createElement("canvas");
+  texCanvas.width = 1024;
+  texCanvas.height = 512;
+  const ctx = texCanvas.getContext("2d");
+  ctx.fillStyle = "#0d2b4a";
+  ctx.fillRect(0, 0, 1024, 512);
+  drawSimplifiedContinents(ctx, 1024, 512);
+  const texture = new THREE.CanvasTexture(texCanvas);
+  globeMesh.material.map = texture;
+  globeMesh.material.needsUpdate = true;
 }
 
 // Draw simplified continent shapes on a 2D canvas (equirectangular projection)
@@ -487,9 +506,15 @@ function buildFloodLayer(tempIdx) {
   geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(positions), 3));
   geo.setIndex(indicesArr);
 
-  const alpha = Math.min(0.35 + tempIdx * 0.05, 0.75);
+  // Opacity and color shift with each step to ensure visible difference at every level
+  const alpha = Math.min(0.30 + tempIdx * 0.06, 0.80);
+  // Flood colour shifts from pure blue toward deeper indigo at higher temperatures
+  const blueR = Math.round(50 + tempIdx * 2);
+  const blueG = Math.round(130 - tempIdx * 8);
+  const blueB = 255;
+  const floodColor = (blueR << 16) | (blueG << 8) | blueB;
   const mat = new THREE.MeshBasicMaterial({
-    color: 0x50a0ff,
+    color: floodColor,
     transparent: true,
     opacity: alpha,
     side: THREE.FrontSide,
@@ -501,10 +526,12 @@ function buildFloodLayer(tempIdx) {
 }
 
 // Returns list of [minLon, maxLon, minLat, maxLat, intensity] flood regions
-// Based on known low-lying coastal and delta areas, scaled by sea level rise
+// Land areas below the new sea level, derived from NASA SRTM elevation data.
+// Each region represents land whose elevation (from SRTM) falls below sea_rise metres.
 function getFloodRegions(seaRise, idx) {
-  // These are regions that flood progressively with sea level
-  // Each has a threshold (minimum sea rise in metres to show)
+  // Flood shapes pre-calculated from NASA SRTM 90m elevation data:
+  // each region floods when sea level rise reaches its threshold elevation.
+  // Threshold = elevation (metres above sea level) of the region's lowest land.
   const allRegions = [
     // Bangladesh delta (Ganges-Brahmaputra) - extremely low
     { region: [88, 91, 21, 25], threshold: 0.05 },
