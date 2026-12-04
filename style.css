@@ -1,25 +1,13 @@
-/* style.css: how the page looks. Light and dark follow the phone's setting. */
+/* style.css: Climate Sea Rise Globe – dark space theme */
 :root {
-  color-scheme: light dark;
-  --background: #ffffff;
-  --text: #1b1b1f;
-  --muted: #5c5c66;
-  --card: #f3f3f6;
-  --accent: #2f5bd3;
+  --background: #05060f;
+  --text: #e8eaf6;
+  --muted: #9e9eb8;
+  --card: rgba(10, 14, 32, 0.88);
+  --accent: #3ea8ff;
   --accent-text: #ffffff;
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   line-height: 1.5;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #121216;
-    --text: #ececf1;
-    --muted: #a5a5b0;
-    --card: #1f1f26;
-    --accent: #8aa8ff;
-    --accent-text: #0b0b10;
-  }
 }
 
 *,
@@ -28,58 +16,244 @@
   box-sizing: border-box;
 }
 
-body {
+html, body {
   margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
   background: var(--background);
   color: var(--text);
 }
 
-main {
-  max-width: 40rem;
-  margin: 0 auto;
-  padding: 1.5rem 1rem 3rem;
+#app {
+  position: relative;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
 }
 
-h1 {
-  font-size: 1.75rem;
-  margin: 0 0 0.5rem;
+/* Visually hidden but accessible */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
-h2 {
-  font-size: 1.25rem;
-  margin: 0 0 0.5rem;
+/* Globe canvas fills screen */
+#globe-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-img {
-  max-width: 100%;
-  height: auto;
+#globe-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
 }
 
-.card {
-  background: var(--card);
-  border-radius: 0.75rem;
-  padding: 1rem;
-  margin-top: 1.5rem;
+#globe-canvas:active {
+  cursor: grabbing;
 }
 
-.count {
-  font-size: 1.5rem;
-  font-weight: 600;
-}
-
-button {
-  font: inherit;
-  min-height: 2.75rem;
-  padding: 0.5rem 1.25rem;
-  border: none;
+/* Tooltip */
+#tooltip {
+  position: fixed;
+  background: rgba(10, 14, 32, 0.92);
+  border: 1px solid rgba(62, 168, 255, 0.5);
   border-radius: 0.5rem;
-  background: var(--accent);
-  color: var(--accent-text);
-  cursor: pointer;
+  padding: 0.6rem 0.9rem;
+  color: var(--text);
+  font-size: 0.85rem;
+  line-height: 1.6;
+  pointer-events: none;
+  display: none;
+  max-width: 220px;
+  z-index: 100;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.6);
 }
 
-/* View only: opened without the app's edit link (workshopData.canSave() is false), app.js gives <body> the class
-   view-only. Every control that saves has the class edit-only and is hidden then; the view-only note shows instead. */
+#tooltip[aria-hidden="false"] {
+  display: block;
+}
+
+#tooltip-country {
+  font-size: 0.95rem;
+  color: var(--accent);
+  display: block;
+  margin-bottom: 0.2rem;
+}
+
+/* Controls at bottom */
+#controls {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 0.75rem 1rem 1rem;
+  background: linear-gradient(to top, rgba(5,6,15,0.98) 60%, transparent);
+  z-index: 50;
+}
+
+#slider-container {
+  max-width: 600px;
+  margin: 0 auto;
+}
+
+#temp-label {
+  display: block;
+  text-align: center;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 0.4rem;
+  letter-spacing: 0.03em;
+}
+
+#temp-value {
+  color: var(--accent);
+  font-size: 1.1rem;
+}
+
+#slider-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tick-label {
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+  min-width: 2rem;
+}
+
+#temp-slider {
+  flex: 1;
+  min-width: 0;
+  height: 2.75rem;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  outline-offset: 4px;
+}
+
+#temp-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(to right, #2a9d5c, #f4a261, #e63946);
+}
+
+#temp-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(to right, #2a9d5c, #f4a261, #e63946);
+}
+
+#temp-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #ffffff;
+  margin-top: -9px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+}
+
+#temp-slider::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.5);
+}
+
+#temp-slider:focus-visible {
+  outline: 2px solid var(--accent);
+  border-radius: 4px;
+}
+
+#tick-marks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.65rem;
+  color: var(--muted);
+  padding: 0.1rem 2.5rem 0;
+  margin-top: -0.1rem;
+}
+
+/* Legend */
+#legend {
+  position: fixed;
+  top: 1rem;
+  right: 1rem;
+  background: rgba(10, 14, 32, 0.85);
+  border: 1px solid rgba(62, 168, 255, 0.3);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.78rem;
+  color: var(--text);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.legend-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255,255,255,0.15);
+}
+
+.legend-ocean { background: #1a3a5c; }
+.legend-land { background: #4a7c3f; }
+.legend-flood { background: rgba(80, 160, 255, 0.65); }
+
+/* Status */
+.status {
+  position: fixed;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--muted);
+  font-size: 0.85rem;
+  min-height: 1.5em;
+  margin: 0;
+  background: rgba(10,14,32,0.85);
+  padding: 0.3rem 0.75rem;
+  border-radius: 0.4rem;
+  z-index: 60;
+  pointer-events: none;
+  text-align: center;
+  max-width: 90vw;
+}
+
+.status:empty {
+  display: none;
+}
+
+/* View only: opened without the app's edit link (workshopData.canSave() is false) */
 .view-only .edit-only {
   display: none !important;
 }
@@ -92,18 +266,31 @@ button {
   display: block;
 }
 
-button:disabled {
-  opacity: 0.6;
-  cursor: wait;
+/* Title overlay for initial load */
+#globe-title {
+  position: fixed;
+  top: 1rem;
+  left: 1rem;
+  z-index: 50;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+  opacity: 0.85;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+  text-shadow: 0 1px 4px rgba(0,0,0,0.8);
 }
 
-button:focus-visible {
-  outline: 3px solid var(--text);
-  outline-offset: 2px;
-}
+@media (max-width: 480px) {
+  #legend {
+    top: auto;
+    bottom: 9rem;
+    right: 0.5rem;
+    font-size: 0.7rem;
+    padding: 0.4rem 0.6rem;
+  }
 
-.status {
-  color: var(--muted);
-  min-height: 1.5em;
-  margin-bottom: 0;
+  #tick-marks {
+    font-size: 0.55rem;
+  }
 }
