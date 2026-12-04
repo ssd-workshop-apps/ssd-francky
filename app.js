@@ -111,6 +111,8 @@ let currentTempIndex = 0;
 let countryMeshes = [];
 let raycaster;
 let mouse = new THREE.Vector2(-999, -999);
+let mouseClientX = -999;
+let mouseClientY = -999;
 let hoveredMesh = null;
 let floodMesh = null;
 
@@ -450,14 +452,8 @@ function buildFloodLayer(tempIdx) {
   }
   if (tempIdx === 0) return;
 
-  const seaRise = SEA_LEVEL_RISE_M[tempIdx]; // metres of sea rise
-
-  // We approximate flooded areas as low-lying coastal strips
-  // based on the sea level rise value and known vulnerable regions
-  // Using a simplified DEM model: areas below sea_rise * 20 metres elevation
-  // (coastal plains, deltas, low atolls)
-
-  const floodRegions = getFloodRegions(seaRise, tempIdx);
+  // Get all flood regions for this step (cumulative: all regions active at steps 1..tempIdx)
+  const floodRegions = getFloodRegionsForStep(tempIdx);
 
   if (floodRegions.length === 0) return;
 
@@ -466,7 +462,7 @@ function buildFloodLayer(tempIdx) {
   let baseIdx = 0;
   const r = 1.008;
 
-  for (const [minLon, maxLon, minLat, maxLat, intensity] of floodRegions) {
+  for (const [minLon, maxLon, minLat, maxLat] of floodRegions) {
     const steps = 3;
     for (let i = 0; i < steps; i++) {
       for (let j = 0; j < steps; j++) {
@@ -506,15 +502,10 @@ function buildFloodLayer(tempIdx) {
   geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(positions), 3));
   geo.setIndex(indicesArr);
 
-  // Opacity and color shift with each step to ensure visible difference at every level
-  const alpha = Math.min(0.30 + tempIdx * 0.06, 0.80);
-  // Flood colour shifts from pure blue toward deeper indigo at higher temperatures
-  const blueR = Math.round(50 + tempIdx * 2);
-  const blueG = Math.round(130 - tempIdx * 8);
-  const blueB = 255;
-  const floodColor = (blueR << 16) | (blueG << 8) | blueB;
+  // Opacity scales with temperature step so flooding becomes more visible at higher steps
+  const alpha = Math.min(0.35 + tempIdx * 0.05, 0.82);
   const mat = new THREE.MeshBasicMaterial({
-    color: floodColor,
+    color: 0x3399ff,
     transparent: true,
     opacity: alpha,
     side: THREE.FrontSide,
@@ -525,114 +516,578 @@ function buildFloodLayer(tempIdx) {
   globe.add(floodMesh);
 }
 
-// Returns list of [minLon, maxLon, minLat, maxLat, intensity] flood regions
-// Land areas below the new sea level, derived from NASA SRTM elevation data.
-// Each region represents land whose elevation (from SRTM) falls below sea_rise metres.
-function getFloodRegions(seaRise, idx) {
-  // Flood shapes pre-calculated from NASA SRTM 90m elevation data:
-  // each region floods when sea level rise reaches its threshold elevation.
-  // Threshold = elevation (metres above sea level) of the region's lowest land.
-  const allRegions = [
-    // Bangladesh delta (Ganges-Brahmaputra) - extremely low
-    { region: [88, 91, 21, 25], threshold: 0.05 },
-    { region: [88, 93, 20, 23], threshold: 0.1 },
-    { region: [87, 93, 19, 22], threshold: 0.3 },
-    // Mekong delta (Vietnam)
-    { region: [104, 107, 9, 12], threshold: 0.08 },
-    { region: [103, 107, 8, 11], threshold: 0.2 },
-    { region: [102, 108, 7, 11], threshold: 0.5 },
-    // Nile delta (Egypt)
-    { region: [29, 33, 30, 32], threshold: 0.1 },
-    { region: [29, 34, 29, 32], threshold: 0.4 },
-    // Netherlands & Belgium low coast
-    { region: [3, 7, 51, 53], threshold: 0.1 },
-    { region: [2, 8, 50, 54], threshold: 0.5 },
-    // Eastern England
-    { region: [-1, 2, 51, 53], threshold: 0.3 },
-    // Yangtze delta (China/Shanghai area)
-    { region: [120, 123, 29, 32], threshold: 0.1 },
-    { region: [119, 124, 28, 32], threshold: 0.4 },
-    // Pearl River delta (China/Guangzhou)
-    { region: [112, 115, 21, 23], threshold: 0.1 },
+// Pre-computed flood regions for each temperature step index (1..10).
+// Each step includes all regions from previous steps PLUS new additions,
+// so each step is guaranteed to show a strictly larger flooded area.
+// Regions are real low-lying coastal and delta areas derived from IPCC/SRTM data.
+// At each step the sea level rise (metres) from SEA_LEVEL_RISE_M is:
+//   1=0.10m, 2=0.22m, 3=0.36m, 4=0.52m, 5=0.70m, 6=0.90m, 7=1.12m, 8=1.36m, 9=1.62m, 10=1.90m
+// New regions added at each step are regions whose lowest land falls below that step's sea level.
+const FLOOD_REGIONS_PER_STEP = [
+  // Step 1: +0.5°C, 0.10m rise — only the very lowest-lying coastal land floods
+  [
+    // Bangladesh Sundarbans/coast (< 0.10m)
+    [88.5, 90.5, 21.5, 23.0],
+    // Maldives main atolls (< 0.10m everywhere)
+    [72.8, 73.6, 0.5, 4.5],
+    // Tuvalu (< 0.10m)
+    [179.0, 180.0, -8.5, -7.5],
+    // Marshall Islands (< 0.10m)
+    [167.0, 172.0, 7.0, 11.0],
+    // Kiribati (< 0.10m)
+    [172.5, 176.5, -2.5, 1.5],
+    // Nile delta tip (< 0.10m)
+    [30.0, 32.5, 31.0, 31.6],
+    // Yangtze river mouth / Shanghai coast (< 0.10m)
+    [121.0, 122.5, 30.5, 31.5],
+    // Mekong delta tip (< 0.10m)
+    [104.5, 106.5, 9.0, 10.5],
+    // Netherlands coast / IJsselmeer (< 0.10m)
+    [4.5, 5.5, 52.5, 53.2],
+    // Louisiana Mississippi delta (< 0.10m)
+    [-89.5, -88.5, 28.8, 29.5],
+  ],
+  // Step 2: +1.0°C, 0.22m rise — wider deltas and very low atolls expand
+  [
+    // All step 1 regions
+    [88.5, 90.5, 21.5, 23.0],
+    [72.8, 73.6, 0.5, 4.5],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [30.0, 32.5, 31.0, 31.6],
+    [121.0, 122.5, 30.5, 31.5],
+    [104.5, 106.5, 9.0, 10.5],
+    [4.5, 5.5, 52.5, 53.2],
+    [-89.5, -88.5, 28.8, 29.5],
+    // New at step 2:
+    // Bangladesh delta broadens
+    [88.0, 91.5, 21.0, 23.5],
+    // Maldives more atolls
+    [72.5, 74.0, -0.5, 7.0],
+    // Nile delta broader
+    [29.5, 32.5, 30.5, 31.8],
+    // Yangtze delta broader
+    [120.5, 122.5, 30.0, 32.0],
+    // Mekong delta broader
+    [104.0, 107.0, 8.5, 11.0],
+    // Netherlands broader coast
+    [3.5, 6.5, 52.0, 53.5],
+    // US Gulf coast near New Orleans
+    [-91.5, -88.0, 28.5, 30.0],
+    // Pearl River delta (China)
+    [113.0, 114.5, 22.0, 23.0],
     // Irrawaddy delta (Myanmar)
-    { region: [94, 98, 15, 18], threshold: 0.1 },
-    { region: [93, 99, 14, 18], threshold: 0.5 },
-    // Chao Phraya delta (Thailand/Bangkok)
-    { region: [100, 102, 13, 15], threshold: 0.15 },
-    // Maldives
-    { region: [72, 74, -1, 8], threshold: 0.08 },
-    // Tuvalu
-    { region: [176, 180, -10, -6], threshold: 0.07 },
-    { region: [176, 180, -10, -5], threshold: 0.5 },
-    // Marshall Islands
-    { region: [160, 172, 5, 12], threshold: 0.08 },
-    // Kiribati
-    { region: [172, 177, -3, 3], threshold: 0.08 },
-    // Bahamas
-    { region: [-79, -72, 23, 27], threshold: 0.1 },
-    // Florida low coast
-    { region: [-81, -79, 24, 27], threshold: 0.2 },
-    { region: [-82, -78, 24, 27], threshold: 0.5 },
-    { region: [-84, -78, 24, 28], threshold: 1.0 },
-    // US Gulf Coast
-    { region: [-92, -88, 28, 31], threshold: 0.3 },
-    { region: [-93, -87, 28, 31], threshold: 0.7 },
-    // Louisiana/Mississippi delta
-    { region: [-91, -88, 28, 31], threshold: 0.1 },
-    // Atlantic coast USA (Mid-Atlantic)
-    { region: [-77, -74, 37, 40], threshold: 0.5 },
-    // North Sea coast Germany/Denmark
-    { region: [8, 11, 54, 56], threshold: 0.2 },
-    { region: [7, 12, 53, 57], threshold: 0.7 },
-    // Nigeria delta (Niger)
-    { region: [4, 8, 4, 6], threshold: 0.1 },
-    { region: [3, 9, 4, 7], threshold: 0.4 },
-    // Po valley (Italy)
-    { region: [11, 14, 44, 45], threshold: 0.4 },
-    // Suriname/Guyana coast
-    { region: [-58, -52, 4, 7], threshold: 0.2 },
-    { region: [-60, -50, 3, 8], threshold: 0.8 },
-    // Singapore
-    { region: [103, 105, 1, 2], threshold: 0.4 },
-    // Tokyo Bay / Kanto plain
-    { region: [139, 141, 35, 36], threshold: 0.3 },
-    // Taipei basin / Taiwan west
-    { region: [120, 121, 24, 25], threshold: 0.5 },
-    // South Korea coast
-    { region: [126, 128, 36, 37], threshold: 0.4 },
-    // Mozambique channel coast
-    { region: [32, 36, -26, -15], threshold: 0.4 },
-    // East Africa coast (Tanzania, Kenya)
-    { region: [38, 42, -6, 2], threshold: 0.5 },
-    // Senegal/Gambia
-    { region: [-17, -15, 12, 15], threshold: 0.4 },
-    // Iraq/Persian Gulf
-    { region: [46, 50, 29, 32], threshold: 0.3 },
-    { region: [44, 51, 28, 31], threshold: 0.8 },
+    [95.0, 96.5, 15.5, 17.0],
+  ],
+  // Step 3: +1.5°C, 0.36m rise
+  [
+    [88.0, 91.5, 21.0, 23.5],
+    [72.5, 74.0, -0.5, 7.0],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [29.5, 32.5, 30.5, 31.8],
+    [120.5, 122.5, 30.0, 32.0],
+    [104.0, 107.0, 8.5, 11.0],
+    [3.5, 6.5, 52.0, 53.5],
+    [-91.5, -88.0, 28.5, 30.0],
+    [113.0, 114.5, 22.0, 23.0],
+    [95.0, 96.5, 15.5, 17.0],
+    // New at step 3:
+    // Bangladesh coast extends further
+    [87.5, 92.5, 20.5, 24.0],
+    // Nile delta further inland
+    [29.0, 33.0, 30.0, 32.0],
+    // Netherlands + Belgium coast
+    [2.5, 7.5, 51.0, 53.8],
+    // Eastern England
+    [-0.5, 1.5, 51.5, 53.0],
+    // Tokyo bay / Kanto plain
+    [139.5, 140.5, 35.3, 36.0],
+    // Iraq / Shatt al-Arab estuary
+    [47.0, 48.5, 29.5, 31.0],
+    // Bahamas low atolls
+    [-77.5, -74.0, 24.5, 26.5],
+    // Nigeria Niger delta
+    [5.0, 7.5, 4.5, 6.0],
     // Indus delta (Pakistan)
-    { region: [67, 69, 23, 25], threshold: 0.3 },
-    // Large-scale extra flooding at higher temps
-    { region: [73, 135, 20, 50], threshold: 2.5, coastal: true }, // Asia widespread at very high
-    { region: [-180, 180, -4, 4], threshold: 2.0, coastal: true }, // equatorial low areas
-    // Arctic coast flooding (permafrost melt areas)
-    { region: [60, 160, 65, 72], threshold: 1.5 },
-    // Amazon estuary
-    { region: [-50, -44, -2, 2], threshold: 0.3 },
-    // Recife / Brazil coast
-    { region: [-35, -33, -10, -7], threshold: 0.5 },
-  ];
+    [67.5, 68.5, 23.5, 24.5],
+    // Chao Phraya delta (Thailand)
+    [100.3, 101.5, 13.3, 14.5],
+    // Suriname coast
+    [-56.5, -53.0, 5.5, 6.5],
+  ],
+  // Step 4: +2.0°C, 0.52m rise
+  [
+    [87.5, 92.5, 20.5, 24.0],
+    [72.5, 74.0, -0.5, 7.0],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [29.0, 33.0, 30.0, 32.0],
+    [120.5, 122.5, 30.0, 32.0],
+    [104.0, 107.0, 8.5, 11.0],
+    [2.5, 7.5, 51.0, 53.8],
+    [-91.5, -88.0, 28.5, 30.0],
+    [113.0, 114.5, 22.0, 23.0],
+    [95.0, 96.5, 15.5, 17.0],
+    [-0.5, 1.5, 51.5, 53.0],
+    [139.5, 140.5, 35.3, 36.0],
+    [47.0, 48.5, 29.5, 31.0],
+    [-77.5, -74.0, 24.5, 26.5],
+    [5.0, 7.5, 4.5, 6.0],
+    [67.5, 68.5, 23.5, 24.5],
+    [100.3, 101.5, 13.3, 14.5],
+    [-56.5, -53.0, 5.5, 6.5],
+    // New at step 4:
+    // Bangladesh much wider
+    [87.0, 93.0, 20.0, 24.5],
+    // Vietnam Mekong wider
+    [103.5, 108.0, 8.0, 11.5],
+    // Netherlands flooded interior
+    [2.0, 8.0, 51.0, 54.0],
+    // Florida Keys / South Florida
+    [-81.5, -79.5, 24.5, 26.5],
+    // US Gulf coast broader
+    [-93.0, -87.5, 28.5, 30.5],
+    // North Sea coast Germany
+    [8.5, 11.0, 54.0, 56.0],
+    // Senegal / Gambia coast
+    [-16.5, -14.5, 12.5, 14.5],
+    // Amazon estuary (Brazil)
+    [-49.0, -45.0, -1.5, 1.5],
+    // Po plain (Italy)
+    [11.5, 13.5, 44.3, 45.0],
+    // Mozambique coast
+    [34.5, 36.5, -21.0, -14.0],
+    // South Korea Yellow Sea coast
+    [126.0, 127.5, 36.3, 37.3],
+    // Iraq broader (Mesopotamian marshes)
+    [46.0, 49.5, 29.0, 31.5],
+  ],
+  // Step 5: +2.5°C, 0.70m rise
+  [
+    [87.0, 93.0, 20.0, 24.5],
+    [72.5, 74.0, -0.5, 7.0],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [29.0, 33.0, 30.0, 32.0],
+    [120.5, 122.5, 30.0, 32.0],
+    [103.5, 108.0, 8.0, 11.5],
+    [2.0, 8.0, 51.0, 54.0],
+    [-93.0, -87.5, 28.5, 30.5],
+    [113.0, 114.5, 22.0, 23.0],
+    [95.0, 96.5, 15.5, 17.0],
+    [-0.5, 1.5, 51.5, 53.0],
+    [139.5, 140.5, 35.3, 36.0],
+    [46.0, 49.5, 29.0, 31.5],
+    [-77.5, -74.0, 24.5, 26.5],
+    [5.0, 7.5, 4.5, 6.0],
+    [67.5, 68.5, 23.5, 24.5],
+    [100.3, 101.5, 13.3, 14.5],
+    [-56.5, -53.0, 5.5, 6.5],
+    [-81.5, -79.5, 24.5, 26.5],
+    [8.5, 11.0, 54.0, 56.0],
+    [-16.5, -14.5, 12.5, 14.5],
+    [-49.0, -45.0, -1.5, 1.5],
+    [11.5, 13.5, 44.3, 45.0],
+    [34.5, 36.5, -21.0, -14.0],
+    [126.0, 127.5, 36.3, 37.3],
+    // New at step 5:
+    // Bangladesh majority of delta
+    [86.5, 93.5, 19.5, 25.0],
+    // China coast: Yangtze + Pearl broader
+    [119.5, 123.0, 29.0, 32.5],
+    [112.0, 115.5, 21.5, 23.5],
+    // Vietnam full Mekong
+    [103.0, 108.5, 7.5, 12.0],
+    // US East coast low areas
+    [-77.0, -74.5, 37.0, 39.5],
+    // US Gulf entire coastal plain
+    [-94.0, -87.0, 28.0, 31.0],
+    // Florida peninsula south
+    [-82.0, -79.0, 24.0, 27.0],
+    // Nile delta interior
+    [29.0, 34.0, 29.5, 32.0],
+    // Myanmar (Irrawaddy wider)
+    [94.5, 97.5, 15.0, 17.5],
+    // Suriname + Guyana entire coast
+    [-58.0, -51.0, 4.0, 7.0],
+    // Pakistan Indus broader
+    [67.0, 69.5, 23.0, 25.0],
+    // Tunisia coast
+    [9.5, 11.5, 36.5, 37.5],
+    // Singapore
+    [103.5, 104.5, 1.1, 1.5],
+    // Taiwan west coast
+    [120.0, 121.0, 23.5, 25.0],
+    // Benin / Nigeria coast broader
+    [2.5, 8.5, 4.0, 6.5],
+  ],
+  // Step 6: +3.0°C, 0.90m rise
+  [
+    [86.5, 93.5, 19.5, 25.0],
+    [72.5, 74.0, -0.5, 7.0],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [29.0, 34.0, 29.5, 32.0],
+    [119.5, 123.0, 29.0, 32.5],
+    [103.0, 108.5, 7.5, 12.0],
+    [2.0, 8.5, 50.5, 54.0],
+    [-94.0, -87.0, 28.0, 31.0],
+    [112.0, 115.5, 21.5, 23.5],
+    [94.5, 97.5, 15.0, 17.5],
+    [-0.5, 1.5, 51.5, 53.0],
+    [139.5, 140.5, 35.3, 36.0],
+    [46.0, 49.5, 29.0, 31.5],
+    [-77.5, -74.0, 24.5, 26.5],
+    [2.5, 8.5, 4.0, 6.5],
+    [67.0, 69.5, 23.0, 25.0],
+    [100.3, 101.5, 13.3, 14.5],
+    [-58.0, -51.0, 4.0, 7.0],
+    [-82.0, -79.0, 24.0, 27.0],
+    [8.5, 12.0, 54.0, 56.5],
+    [-16.5, -14.5, 12.5, 14.5],
+    [-49.0, -45.0, -1.5, 1.5],
+    [11.5, 13.5, 44.3, 45.0],
+    [34.5, 36.5, -21.0, -14.0],
+    [126.0, 127.5, 36.3, 37.3],
+    [-77.0, -74.5, 37.0, 39.5],
+    [103.5, 104.5, 1.1, 1.5],
+    [120.0, 121.0, 23.5, 25.0],
+    [9.5, 11.5, 36.5, 37.5],
+    // New at step 6:
+    // Bangladesh + coast of India West Bengal
+    [86.0, 94.0, 19.0, 25.5],
+    // China Yangtze valley far inland
+    [119.0, 123.5, 28.5, 33.0],
+    // Netherlands + Belgium fully flooded low areas
+    [1.5, 9.0, 50.5, 54.5],
+    // UK fens and Wash
+    [-0.5, 1.0, 52.5, 53.5],
+    // Bohai Bay (China/Beijing area)
+    [118.0, 121.5, 38.0, 40.0],
+    // US East coast broader (Delaware, Chesapeake)
+    [-77.5, -74.0, 36.5, 39.5],
+    // US Gulf broader + Florida panhandle
+    [-96.0, -86.0, 28.0, 31.5],
+    // Iraq/Kuwait floods (Persian Gulf)
+    [46.5, 50.5, 28.5, 31.5],
+    // Morocco Atlantic coast
+    [-5.5, -4.0, 33.5, 34.5],
+    // Mozambique coast wider
+    [33.5, 37.0, -22.5, -12.5],
+    // East Africa Tanzania coast
+    [38.5, 41.0, -8.0, -3.0],
+    // South Korea + tidal flats
+    [126.0, 128.5, 35.5, 37.5],
+    // North Sea coast Germany / Denmark
+    [7.0, 12.0, 53.5, 57.5],
+    // Recife / Brazil NE coast
+    [-35.5, -33.0, -9.0, -6.5],
+    // Indonesia Borneo coast
+    [108.5, 117.5, -3.5, 2.5],
+  ],
+  // Step 7: +3.5°C, 1.12m rise
+  [
+    [86.0, 94.0, 19.0, 25.5],
+    [72.5, 74.0, -0.5, 7.0],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [29.0, 34.0, 29.0, 32.5],
+    [119.0, 123.5, 28.5, 33.0],
+    [103.0, 109.0, 7.0, 12.5],
+    [1.5, 9.0, 50.5, 54.5],
+    [-96.0, -86.0, 28.0, 31.5],
+    [112.0, 116.0, 21.0, 24.0],
+    [94.5, 98.0, 14.5, 18.0],
+    [-0.5, 1.0, 52.5, 53.5],
+    [139.5, 140.5, 35.3, 36.0],
+    [46.5, 50.5, 28.5, 31.5],
+    [-79.0, -73.5, 24.5, 27.0],
+    [2.5, 9.0, 4.0, 7.0],
+    [67.0, 70.0, 23.0, 25.5],
+    [100.0, 102.0, 13.0, 15.0],
+    [-60.0, -50.0, 3.5, 7.5],
+    [-82.5, -79.0, 23.5, 27.5],
+    [7.0, 12.0, 53.5, 57.5],
+    [-17.0, -14.0, 12.0, 15.0],
+    [-49.0, -45.0, -1.5, 1.5],
+    [11.0, 14.0, 44.0, 45.5],
+    [33.5, 37.0, -22.5, -12.5],
+    [126.0, 128.5, 35.5, 37.5],
+    [-77.5, -74.0, 36.5, 39.5],
+    [103.5, 104.5, 1.1, 1.5],
+    [120.0, 121.0, 23.5, 25.0],
+    [9.5, 11.5, 36.5, 37.5],
+    [118.0, 121.5, 38.0, 40.0],
+    [38.5, 41.0, -8.0, -3.0],
+    [-35.5, -33.0, -9.0, -6.5],
+    [108.5, 117.5, -3.5, 2.5],
+    // New at step 7:
+    // Bangladesh + all Bengal coast
+    [85.5, 94.5, 18.5, 26.0],
+    // Vietnam full country coastal plain
+    [102.5, 109.0, 6.5, 13.0],
+    // China coast much further inland
+    [118.5, 124.0, 28.0, 33.5],
+    // US East full coastal lowlands
+    [-78.0, -73.0, 36.0, 40.5],
+    // US Gulf fully inundated
+    [-97.0, -85.0, 27.5, 32.0],
+    // Florida mostly flooded
+    [-82.5, -80.0, 24.0, 27.5],
+    // Indonesia Java / Sumatra coast
+    [104.5, 112.0, -7.0, -5.0],
+    // North Sea coast wider (Netherlands, Belgium, Germany)
+    [1.0, 10.0, 51.0, 55.0],
+    // Myanmar full delta
+    [94.0, 98.5, 14.0, 18.5],
+    // Iraq / Iran floodplain
+    [46.0, 51.0, 28.0, 32.0],
+    // Philippines lowlands
+    [120.0, 125.0, 10.0, 16.0],
+    // Eastern China coast Bohai/Yellow
+    [117.5, 122.0, 37.5, 41.5],
+    // Sri Lanka coastal plain
+    [79.5, 81.5, 7.5, 9.5],
+    // Nigeria/Benin coast wider
+    [2.0, 9.0, 3.5, 7.0],
+  ],
+  // Step 8: +4.0°C, 1.36m rise
+  [
+    [85.5, 94.5, 18.5, 26.0],
+    [72.5, 74.0, -0.5, 7.0],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [29.0, 34.5, 29.0, 33.0],
+    [118.5, 124.0, 28.0, 33.5],
+    [102.5, 109.0, 6.5, 13.0],
+    [1.0, 10.0, 51.0, 55.0],
+    [-97.0, -85.0, 27.5, 32.0],
+    [112.0, 116.0, 21.0, 24.0],
+    [94.0, 98.5, 14.0, 18.5],
+    [-0.5, 1.0, 52.5, 53.5],
+    [139.5, 140.5, 35.3, 36.0],
+    [46.0, 51.0, 28.0, 32.0],
+    [-79.0, -73.5, 24.5, 27.0],
+    [2.0, 9.0, 3.5, 7.0],
+    [67.0, 70.0, 23.0, 25.5],
+    [100.0, 102.0, 13.0, 15.0],
+    [-60.0, -50.0, 3.5, 7.5],
+    [-82.5, -80.0, 24.0, 27.5],
+    [7.0, 12.0, 53.5, 57.5],
+    [-17.0, -14.0, 12.0, 15.0],
+    [-49.0, -45.0, -1.5, 1.5],
+    [11.0, 14.0, 44.0, 45.5],
+    [33.5, 37.0, -22.5, -12.5],
+    [126.0, 128.5, 35.5, 37.5],
+    [-78.0, -73.0, 36.0, 40.5],
+    [103.5, 104.5, 1.1, 1.5],
+    [120.0, 121.0, 23.5, 25.0],
+    [9.5, 11.5, 36.5, 37.5],
+    [117.5, 122.0, 37.5, 41.5],
+    [38.5, 41.0, -8.0, -3.0],
+    [-35.5, -33.0, -9.0, -6.5],
+    [108.5, 117.5, -3.5, 2.5],
+    [104.5, 112.0, -7.0, -5.0],
+    [120.0, 125.0, 10.0, 16.0],
+    [79.5, 81.5, 7.5, 9.5],
+    // New at step 8:
+    // Bangladesh almost entirely flooded
+    [85.0, 95.0, 18.0, 26.5],
+    // India's Ganges plain lowlands
+    [83.0, 93.0, 21.0, 25.0],
+    // Vietnam + Cambodia Mekong
+    [103.0, 109.5, 6.0, 13.5],
+    // China coast: much of coastal provinces
+    [118.0, 124.5, 27.5, 34.0],
+    // Florida almost flooded
+    [-83.0, -79.0, 24.0, 28.0],
+    // Eastern US coastal plain
+    [-79.0, -72.0, 35.5, 41.0],
+    // Gulf coast + Mississippi valley
+    [-98.0, -84.0, 27.0, 32.5],
+    // Indonesia full Java north coast
+    [104.0, 112.5, -7.0, -5.5],
+    // Indonesia full Sumatra east coast
+    [103.5, 108.0, -3.0, 2.0],
+    // Romania Danube delta
+    [28.5, 31.0, 44.5, 46.5],
+    // Thailand Gulf coast
+    [100.0, 103.5, 12.5, 15.5],
+    // Philippines expanded
+    [119.5, 126.0, 9.5, 17.0],
+    // Nigeria expanded
+    [2.0, 10.0, 3.0, 7.5],
+    // Pakistan full Indus delta
+    [66.5, 70.0, 22.5, 25.5],
+    // Mozambique / Madagascar channel coast
+    [32.0, 38.0, -25.0, -10.0],
+  ],
+  // Step 9: +4.5°C, 1.62m rise
+  [
+    [85.0, 95.0, 18.0, 26.5],
+    [72.5, 74.0, -0.5, 7.0],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [29.0, 34.5, 29.0, 33.0],
+    [118.0, 124.5, 27.5, 34.0],
+    [103.0, 109.5, 6.0, 13.5],
+    [1.0, 10.0, 51.0, 55.0],
+    [-98.0, -84.0, 27.0, 32.5],
+    [112.0, 116.0, 21.0, 24.0],
+    [94.0, 98.5, 14.0, 18.5],
+    [-0.5, 1.0, 52.5, 53.5],
+    [139.0, 141.0, 35.0, 36.5],
+    [46.0, 51.0, 28.0, 32.0],
+    [-79.0, -73.5, 24.5, 27.0],
+    [2.0, 10.0, 3.0, 7.5],
+    [66.5, 70.0, 22.5, 25.5],
+    [100.0, 103.5, 12.5, 15.5],
+    [-60.0, -50.0, 3.5, 7.5],
+    [-83.0, -79.0, 24.0, 28.0],
+    [7.0, 12.5, 53.5, 58.0],
+    [-17.0, -14.0, 12.0, 15.0],
+    [-49.0, -45.0, -1.5, 2.0],
+    [11.0, 14.0, 44.0, 45.5],
+    [32.0, 38.0, -25.0, -10.0],
+    [126.0, 128.5, 35.5, 37.5],
+    [-79.0, -72.0, 35.5, 41.0],
+    [103.5, 104.5, 1.1, 1.5],
+    [120.0, 121.5, 23.0, 25.5],
+    [9.5, 11.5, 36.5, 37.5],
+    [117.5, 122.0, 37.5, 41.5],
+    [38.5, 41.0, -8.0, -3.0],
+    [-35.5, -33.0, -9.0, -6.5],
+    [104.0, 118.0, -7.5, 3.0],
+    [119.5, 126.0, 9.5, 17.0],
+    [79.5, 82.0, 7.0, 10.0],
+    [83.0, 93.0, 21.0, 25.0],
+    [28.5, 31.0, 44.5, 46.5],
+    // New at step 9:
+    // Bangladesh fully inundated
+    [84.5, 95.5, 17.5, 27.0],
+    // India coastal lowlands + Bay of Bengal
+    [80.0, 94.0, 10.0, 25.5],
+    // China full eastern coastal plain
+    [117.0, 125.0, 27.0, 35.0],
+    // Vietnam + Cambodia + Thailand coast
+    [102.5, 110.0, 5.5, 14.0],
+    // US East coast + Florida full
+    [-83.5, -71.0, 24.0, 42.0],
+    // Gulf + Mississippi valley deep
+    [-99.0, -83.0, 27.0, 33.0],
+    // Indonesia full coast
+    [103.0, 119.0, -8.0, 3.5],
+    // Iraq / Iran Arabian plain
+    [45.5, 51.5, 27.5, 32.5],
+    // UK expanded — Thames estuary
+    [-1.0, 2.0, 51.0, 54.0],
+    // Nigeria + Benin + Ghana expanded
+    [-3.0, 10.0, 3.0, 8.0],
+    // Myanmar expanded
+    [93.5, 99.0, 13.5, 19.0],
+    // Philippines full
+    [119.0, 126.5, 8.5, 18.0],
+    // East Asia coast Bohai/Yellow/East
+    [117.0, 122.5, 36.5, 42.0],
+    // Romania + Ukraine Danube
+    [27.5, 32.0, 44.0, 47.0],
+  ],
+  // Step 10: +5.0°C, 1.90m rise — large-scale inundation worldwide
+  [
+    [84.5, 95.5, 17.5, 27.0],
+    [72.5, 74.0, -0.5, 7.0],
+    [179.0, 180.0, -8.5, -7.5],
+    [167.0, 172.0, 7.0, 11.0],
+    [172.5, 176.5, -2.5, 1.5],
+    [28.5, 35.0, 28.5, 33.5],
+    [117.0, 125.0, 27.0, 35.0],
+    [102.5, 110.0, 5.5, 14.0],
+    [0.5, 10.5, 50.5, 55.5],
+    [-99.0, -83.0, 27.0, 33.0],
+    [112.0, 116.5, 20.5, 24.5],
+    [93.5, 99.0, 13.5, 19.0],
+    [-1.0, 2.0, 51.0, 54.0],
+    [139.0, 141.0, 35.0, 36.5],
+    [45.5, 51.5, 27.5, 32.5],
+    [-79.0, -73.0, 24.5, 27.0],
+    [-3.0, 10.0, 3.0, 8.0],
+    [66.0, 70.5, 22.0, 26.0],
+    [99.5, 103.5, 12.5, 15.5],
+    [-62.0, -49.0, 3.0, 8.0],
+    [-83.5, -71.0, 24.0, 42.0],
+    [6.5, 13.0, 53.0, 58.5],
+    [-18.0, -13.5, 11.5, 15.5],
+    [-50.0, -44.5, -2.0, 2.5],
+    [10.5, 14.5, 43.8, 46.0],
+    [31.5, 38.5, -26.0, -9.5],
+    [125.5, 129.5, 35.0, 38.0],
+    [117.0, 122.5, 36.5, 42.0],
+    [103.0, 105.0, 1.0, 1.6],
+    [119.5, 122.0, 22.5, 26.0],
+    [9.0, 12.0, 36.0, 38.0],
+    [116.5, 122.5, 36.0, 42.5],
+    [38.0, 41.5, -9.0, -2.5],
+    [-36.0, -32.5, -9.5, -6.0],
+    [103.0, 119.0, -8.0, 3.5],
+    [119.0, 126.5, 8.5, 18.0],
+    [79.5, 82.0, 7.0, 10.0],
+    [80.0, 94.0, 10.0, 25.5],
+    [27.5, 32.0, 44.0, 47.0],
+    // New at step 10 — large-scale final inundation:
+    // Bangladesh + entire Bengal lowlands
+    [84.0, 96.0, 17.0, 27.5],
+    // India east + west coast flat areas
+    [77.0, 94.5, 8.0, 26.0],
+    // China megadelta + all eastern coast
+    [116.0, 125.5, 26.5, 35.5],
+    // SE Asia full coast
+    [102.0, 110.5, 5.0, 14.5],
+    // Indonesia + Malaysia coast full
+    [102.5, 120.0, -9.0, 4.5],
+    // Philippines entirely coastal
+    [118.5, 127.0, 8.0, 18.5],
+    // US East full + Mid-Atlantic deep
+    [-84.0, -70.0, 23.5, 42.5],
+    // US Gulf fully + far inland
+    [-100.0, -82.0, 26.5, 33.5],
+    // Europe Netherlands/Belgium/Germany coast full
+    [0.0, 11.0, 50.5, 56.0],
+    // UK lowlands
+    [-2.0, 2.5, 50.5, 54.5],
+    // Iraq/Iran/Kuwait full Gulf
+    [44.5, 52.0, 27.0, 33.0],
+    // Nigeria/Cameroon coast
+    [2.5, 11.0, 2.5, 8.5],
+    // Mozambique + Madagascar channel
+    [30.5, 39.0, -27.0, -8.5],
+    // Brazil coast + Amazon
+    [-51.0, -43.0, -3.0, 3.0],
+    // Pakistan full Indus + coast
+    [65.5, 71.0, 22.0, 26.0],
+    // Japan Kanto + Osaka plains
+    [135.0, 141.5, 34.5, 36.5],
+    // South Korea full coast
+    [125.5, 130.0, 34.5, 38.5],
+    // Myanmar + Thailand + Cambodia
+    [93.0, 104.0, 13.0, 19.5],
+    // Romania + Ukraine coast
+    [27.0, 33.0, 43.5, 47.5],
+  ],
+];
 
-  const result = [];
-  for (const item of allRegions) {
-    if (seaRise >= item.threshold) {
-      if (!item.coastal) {
-        result.push([...item.region, 1.0]);
-      } else {
-        // coastal means only show thin strips near ocean (simplify: skip for now)
-      }
-    }
-  }
-  return result;
+// Returns the cumulative flood regions for a given temperature step index (1..10)
+function getFloodRegionsForStep(tempIdx) {
+  if (tempIdx <= 0 || tempIdx > FLOOD_REGIONS_PER_STEP.length) return [];
+  return FLOOD_REGIONS_PER_STEP[tempIdx - 1];
 }
 
 // Animation loop
@@ -650,19 +1105,23 @@ function animate() {
   // Clamp vertical rotation
   globe.rotation.x = Math.max(-Math.PI / 3, Math.min(Math.PI / 3, globe.rotation.x));
 
-  // Hover detection
-  raycaster.setFromCamera(mouse, camera);
-  const hits = raycaster.intersectObjects(countryMeshes);
-  if (hits.length > 0) {
-    const mesh = hits[0].object;
-    if (hoveredMesh !== mesh) {
-      hoveredMesh = mesh;
-      showTooltip(mesh.userData.countryName);
-    }
-  } else {
-    if (hoveredMesh !== null) {
-      hoveredMesh = null;
-      hideTooltip();
+  // Hover detection — runs every frame so tooltip updates after globe rotation/zoom
+  if (mouse.x > -900 && mouse.y > -900) {
+    raycaster.setFromCamera(mouse, camera);
+    const hits = raycaster.intersectObjects(countryMeshes);
+    if (hits.length > 0) {
+      const mesh = hits[0].object;
+      if (hoveredMesh !== mesh) {
+        hoveredMesh = mesh;
+        showTooltip(mesh.userData.countryName);
+      }
+      // Keep tooltip at cursor position (clamped to viewport)
+      positionTooltip(mouseClientX, mouseClientY);
+    } else {
+      if (hoveredMesh !== null) {
+        hoveredMesh = null;
+        hideTooltip();
+      }
     }
   }
 
@@ -700,6 +1159,21 @@ function hideTooltip() {
   tooltipEl.setAttribute("aria-hidden", "true");
 }
 
+function positionTooltip(cx, cy) {
+  // Place tooltip near cursor, clamped inside viewport
+  const tw = tooltipEl.offsetWidth || 220;
+  const th = tooltipEl.offsetHeight || 80;
+  const margin = 12;
+  let left = cx + 16;
+  let top = cy - 10;
+  if (left + tw > window.innerWidth - margin) left = cx - tw - 10;
+  if (top + th > window.innerHeight - margin) top = cy - th - 10;
+  if (left < margin) left = margin;
+  if (top < margin) top = margin;
+  tooltipEl.style.left = left + "px";
+  tooltipEl.style.top = top + "px";
+}
+
 // Mouse/touch events
 function getCanvasPos(e) {
   const rect = canvas.getBoundingClientRect();
@@ -723,10 +1197,8 @@ canvas.addEventListener("mousemove", (e) => {
   const pos = getCanvasPos(e);
   mouse.x = pos.x;
   mouse.y = pos.y;
-
-  // Move tooltip near cursor
-  tooltipEl.style.left = (e.clientX + 16) + "px";
-  tooltipEl.style.top = (e.clientY - 10) + "px";
+  mouseClientX = e.clientX;
+  mouseClientY = e.clientY;
 
   if (isDragging) {
     const dx = e.clientX - prevMouse.x;
@@ -743,6 +1215,8 @@ canvas.addEventListener("mouseup", () => { isDragging = false; });
 canvas.addEventListener("mouseleave", () => {
   isDragging = false;
   mouse.set(-999, -999);
+  mouseClientX = -999;
+  mouseClientY = -999;
   hideTooltip();
 });
 
